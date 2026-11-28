@@ -2,14 +2,18 @@ import React, { useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { ViewState, VisualToolbarConfig } from 'types';
 import VisualDiagram from '../src';
+import deleteIcon from './delete.svg';
 import { randomString } from './test/TEST_SIMPLE_VIEW/utils/RandomUtils';
 import {
   canvasConfig,
   viewStateTemplate,
 } from './test/TEST_SIMPLE_VIEW/ViewStateTemplate';
 
+type DiagramWindow = Window & { rsiReadDiagram?: () => ViewState | undefined };
+
 const App = () => {
   const visualDiagramRef = useRef<any>(null);
+  const parentOrigin = new URL(window.location.href).origin;
 
   const visualCanvasConfig = { ...canvasConfig };
 
@@ -48,7 +52,7 @@ const App = () => {
     {
       id: 'delete',
       onClick: onDeleteModel,
-      icon: 'delete',
+      icon: deleteIcon,
       tips: '删除模型',
     },
   ];
@@ -69,13 +73,48 @@ const App = () => {
         'sort',
         'cut',
       ]);
-      setTimeout(() => visualDiagramRef.current.endLoading(), 3000);
+      const diagramWindow = window as DiagramWindow;
+      diagramWindow.rsiReadDiagram = () => visualDiagramRef.current?.getView();
+      const timer = setTimeout(() => visualDiagramRef.current?.endLoading(), 3000);
+      return () => {
+        clearTimeout(timer);
+        delete diagramWindow.rsiReadDiagram;
+      };
     }
   }, []);
 
   const handleChange = (viewState: ViewState) => {
-    console.log('onChange', viewState);
+    if (viewState.id === 'rsi-memory' && parentOrigin) {
+      window.parent.postMessage({ channel: 'rsi-visual', type: 'changed', view: viewState }, parentOrigin);
+    } else {
+      console.log('onChange', viewState);
+    }
   };
+
+  useEffect(() => {
+    if (window.parent === window) return;
+    const announce = () => window.parent.postMessage({ channel: 'rsi-visual', type: 'ready' }, parentOrigin);
+    const receive = (event: MessageEvent) => {
+      if (event.source !== window.parent || event.origin !== parentOrigin ||
+          event.data?.channel !== 'rsi-visual') return;
+      const diagram = visualDiagramRef.current;
+      if (!diagram) return;
+      if (event.data.type === 'ping') {
+        announce();
+      } else if (event.data.type === 'load' && event.data.view?.id === 'rsi-memory') {
+        diagram.setView(event.data.view);
+        diagram.endLoading();
+      } else if (event.data.type === 'read') {
+        window.parent.postMessage({
+          channel: 'rsi-visual', type: 'snapshot', requestId: event.data.requestId,
+          view: diagram.getView(),
+        }, parentOrigin);
+      }
+    };
+    window.addEventListener('message', receive);
+    announce();
+    return () => window.removeEventListener('message', receive);
+  }, [parentOrigin]);
 
   return (
     <div style={{ width: '100%', height: '900px' }}>
